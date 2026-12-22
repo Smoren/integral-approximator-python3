@@ -33,6 +33,9 @@ class Node:
             self.value = float(self.value)
         if self.op == 'param' and not self.name:
             raise ValueError("Параметр 'param' должен иметь непустое имя")
+        from app.ops import validate_node
+
+        validate_node(self.op, self.left, self.right)
 
     def __str__(self) -> str:
         """Строковое представление формулы с именами параметров."""

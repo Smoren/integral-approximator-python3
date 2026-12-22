@@ -16,7 +16,15 @@ def evaluate(node: Node, x: np.ndarray, params: Params = None) -> np.ndarray:
 
     Для узлов 'param' значения берутся из params — словаря name -> значение.
     Если params не передан, используется начальное значение из узла.
+    Семантика совпадает с обычной математикой: недопустимые значения дают
+    NaN/Inf (без предупреждений numpy), а не подменяются abs/clip.
     """
+    with np.errstate(over='ignore', invalid='ignore', divide='ignore'):
+        return _evaluate(node, x, params)
+
+
+def _evaluate(node: Node, x: np.ndarray, params: Params) -> np.ndarray:
+    """Рекурсивная реализация evaluate (вызывается под np.errstate)."""
     if node.op == 'x':
         return x
     if node.op == 'const':
@@ -26,22 +34,22 @@ def evaluate(node: Node, x: np.ndarray, params: Params = None) -> np.ndarray:
         return np.full_like(x, resolve_param(node, params), dtype=float)
 
     assert node.left is not None
-    l_val: np.ndarray = evaluate(node.left, x, params)
+    l_val: np.ndarray = _evaluate(node.left, x, params)
 
-    # Унарные операции (с защитой от NaN и переполнения)
+    # Унарные операции
     if node.op == 'sin':
         return np.sin(l_val)
     if node.op == 'cos':
         return np.cos(l_val)
     if node.op == 'exp':
-        return np.exp(np.clip(l_val, -20.0, 20.0))
+        return np.exp(l_val)
     if node.op == 'sqrt':
-        return np.sqrt(np.abs(l_val) + 1e-12)
+        return np.sqrt(l_val)
     if node.op == 'ln':
-        return np.log(np.abs(l_val) + 1e-12)
+        return np.log(l_val)
 
     assert node.right is not None
-    r_val: np.ndarray = evaluate(node.right, x, params)
+    r_val: np.ndarray = _evaluate(node.right, x, params)
 
     # Бинарные операции
     if node.op == '+':
@@ -51,19 +59,9 @@ def evaluate(node: Node, x: np.ndarray, params: Params = None) -> np.ndarray:
     if node.op == '*':
         return l_val * r_val
     if node.op == '/':
-        # Защищенное деление от деления на ноль
-        return np.where(np.abs(r_val) > 1e-8, l_val / r_val, 1.0)
+        return l_val / r_val
     if node.op == '^':
-        # Основание берём по модулю (как в sqrt/ln), а знак для
-        # отрицательного основания восстанавливаем через cos(pi * v):
-        # при целом v это даёт (-1)^v, а по v функция остаётся гладкой,
-        # что важно для оптимизации констант
-        base = np.abs(l_val) + 1e-12
-        with np.errstate(over='ignore', invalid='ignore', divide='ignore'):
-            res = np.power(base, np.clip(r_val, -20.0, 20.0))
-        sign = np.where(l_val < 0, np.cos(np.pi * r_val), 1.0)
-        res = res * sign
-        return np.where(np.isnan(res), 0.0, res)
+        return np.power(l_val, r_val)
 
     raise ValueError(f"Неизвестная операция: {node.op}")
 

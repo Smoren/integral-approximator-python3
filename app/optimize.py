@@ -6,14 +6,14 @@ import numpy as np
 from scipy.optimize import minimize
 
 from app.analysis import collect_param_nodes, get_params
+from app.autodiff import evaluate_mse_and_grad
 from app.differentiate import derivative_raw
-from app.evaluate import evaluate
 
 if TYPE_CHECKING:
     from app.node import Node
 
 Bounds = tuple[float, float]
-LossFn = Callable[[np.ndarray], float]
+LossAndGradFn = Callable[[np.ndarray], tuple[float, np.ndarray]]
 
 
 def optimize_constants(
@@ -41,9 +41,11 @@ def optimize_constants(
     keys: list[str]
     initial_params: np.ndarray
     keys, initial_params = _prepare_start(param_nodes)
-    loss_fn: LossFn = _make_loss_fn(d_tree, keys, x_grid, f_target)
+    loss_and_grad: LossAndGradFn = _make_loss_and_grad_fn(
+        d_tree, keys, x_grid, f_target
+    )
 
-    result, _ = _run_minimize(loss_fn, keys, initial_params, maxiter, bounds)
+    result, _ = _run_minimize(loss_and_grad, keys, initial_params, maxiter, bounds)
     _write_params(node, result)
     return result
 
@@ -81,12 +83,14 @@ def fit_constants(
     keys: list[str]
     initial_params: np.ndarray
     keys, initial_params = _prepare_start(param_nodes)
-    loss_fn: LossFn = _make_loss_fn(d_tree, keys, x_grid, f_target)
+    loss_and_grad: LossAndGradFn = _make_loss_and_grad_fn(
+        d_tree, keys, x_grid, f_target
+    )
 
     best_result: dict[str, float]
     best_loss: float
     best_result, best_loss = _run_minimize(
-        loss_fn, keys, initial_params, maxiter, bounds
+        loss_and_grad, keys, initial_params, maxiter, bounds
     )
 
     rng: np.random.Generator = np.random.default_rng(seed)
@@ -98,7 +102,7 @@ def fit_constants(
         candidate: dict[str, float]
         candidate_loss: float
         candidate, candidate_loss = _run_minimize(
-            loss_fn, keys, start, maxiter, bounds
+            loss_and_grad, keys, start, maxiter, bounds
         )
         if candidate_loss < best_loss:
             best_result = candidate
@@ -121,31 +125,41 @@ def _prepare_start(param_nodes: list[Node]) -> tuple[list[str], np.ndarray]:
     return keys, np.array(initial_values, dtype=float)
 
 
-def _make_loss_fn(
+def _make_loss_and_grad_fn(
     d_tree: Node,
     keys: list[str],
     x_grid: np.ndarray,
     f_target: np.ndarray,
-) -> LossFn:
-    """Создаёт функцию потерь по массиву параметров оптимизатора."""
+) -> LossAndGradFn:
+    """Создаёт функцию потерь и аналитического градиента по параметрам.
 
-    def loss_fn(params: np.ndarray) -> float:
+    MSE и градиент считаются за один прямой и один обратный проход по дереву
+    (reverse-mode AD), поэтому L-BFGS-B не тратит D+1 вычислений на конечные
+    разности.
+    """
+    n_params: int = len(keys)
+
+    def loss_and_grad(params: np.ndarray) -> tuple[float, np.ndarray]:
         # Параметры могут входить в производную не все (например, аддитивная
         # константа a0), поэтому передаём словарь name -> значение, а не
         # позиционный массив.
         params_map: dict[str, float] = {
             key: float(val) for key, val in zip(keys, params)
         }
-        pred_f: np.ndarray = evaluate(d_tree, x_grid, params_map)
-        if np.any(np.isnan(pred_f)) or np.any(np.isinf(pred_f)):
-            return 1e12
-        return float(np.mean((pred_f - f_target) ** 2))
+        loss: float
+        grad: np.ndarray
+        loss, grad = evaluate_mse_and_grad(
+            d_tree, x_grid, keys, params_map, f_target
+        )
+        if not np.isfinite(loss) or not np.all(np.isfinite(grad)):
+            return 1e12, np.zeros(n_params, dtype=float)
+        return loss, grad
 
-    return loss_fn
+    return loss_and_grad
 
 
 def _run_minimize(
-    loss_fn: LossFn,
+    loss_and_grad: LossAndGradFn,
     keys: list[str],
     initial_params: np.ndarray,
     maxiter: int,
@@ -154,9 +168,10 @@ def _run_minimize(
     """Один запуск L-BFGS-B; возвращает словарь параметров и итоговый loss."""
     scipy_bounds: list[Bounds] = [bounds] * len(keys)
     res: Any = minimize(
-        loss_fn,
+        loss_and_grad,
         initial_params,
         method='L-BFGS-B',
+        jac=True,
         bounds=scipy_bounds,
         options={'maxiter': maxiter},
     )

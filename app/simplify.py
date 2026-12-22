@@ -100,4 +100,7 @@ def _fold_constant(node: Node) -> Node:
     if node.op == 'const':
         return node
     folded: float = float(evaluate(node, np.array([0.0]))[0])
+    if not np.isfinite(folded):
+        # Недопустимое выражение (например, ln(-1)) не сворачиваем в nan.
+        return node
     return Node('const', value=folded)
