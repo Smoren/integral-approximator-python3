@@ -163,11 +163,32 @@ def _grid_constant_value(
             values: np.ndarray = evaluate(node, x_grid)
     except (ValueError, ZeroDivisionError):
         return None
+    return _grid_mean_if_constant(values, x_grid, tol)
+
+
+def _grid_mean_if_constant(
+    values: np.ndarray,
+    x_grid: np.ndarray,
+    tol: float,
+) -> float | None:
+    """Среднее значений, если они почти постоянны на сетке, иначе None.
+
+    Защищено от переполнения при вычислении дисперсии очень больших значений.
+    """
     if values.shape != x_grid.shape or not np.all(np.isfinite(values)):
         return None
+    max_abs: float = float(np.max(np.abs(values))) if values.size else 0.0
+    if max_abs > 1e100:
+        # Слишком большие значения: не считаем ветвь константной, чтобы
+        # std не переполнялся при возведении в квадрат.
+        return None
     mean: float = float(np.mean(values))
-    scale: float = max(1.0, abs(mean), float(np.max(np.abs(values))))
-    if float(np.std(values)) <= tol * scale:
+    with np.errstate(over='ignore', invalid='ignore'):
+        std: float = float(np.std(values))
+    if not np.isfinite(std):
+        return None
+    scale: float = max(1.0, abs(mean), max_abs)
+    if std <= tol * scale:
         return mean
     return None
 
@@ -272,11 +293,7 @@ def constant_paths(
                 values: np.ndarray = evaluate(current, x_grid)
         except (ValueError, ZeroDivisionError):
             continue
-        if values.shape != x_grid.shape or not np.all(np.isfinite(values)):
-            continue
-        mean: float = float(np.mean(values))
-        scale: float = max(1.0, abs(mean), float(np.max(np.abs(values))))
-        if float(np.std(values)) <= tol * scale:
+        if _grid_mean_if_constant(values, x_grid, tol) is not None:
             result.add(path)
     return result
 
@@ -338,11 +355,9 @@ def collapse_constant_branches(
                     values: np.ndarray = evaluate(current, x_grid)
             except (ValueError, ZeroDivisionError):
                 values = np.empty(0)
-            if values.shape == x_grid.shape and np.all(np.isfinite(values)):
-                mean: float = float(np.mean(values))
-                scale: float = max(1.0, abs(mean), float(np.max(np.abs(values))))
-                if float(np.std(values)) <= tol * scale:
-                    return Node('param', name=new_name(), value=mean)
+            mean: float | None = _grid_mean_if_constant(values, x_grid, tol)
+            if mean is not None:
+                return Node('param', name=new_name(), value=mean)
         left: Node | None = (
             process(current.left, False) if current.left is not None else None
         )

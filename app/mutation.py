@@ -33,6 +33,8 @@ from app.tree_ops import (
 
 # Оператор мутации: принимает дерево и генератор, возвращает (дерево, карта).
 MutationOp = Callable[[Node, np.random.Generator], tuple[Node, dict[str, str]]]
+# Фабрика листа: принимает дерево и генератор, возвращает новый лист.
+LeafFactory = Callable[[Node, np.random.Generator], Node]
 
 
 @dataclass
@@ -65,6 +67,8 @@ class MutationConfig:
     neutral_tolerance: float = 1e-3
     constant_tolerance: float = 1e-3
     x_grid: np.ndarray | None = None
+    # Необязательная фабрика листьев (например, для дискретных значений).
+    leaf_factory: LeafFactory | None = None
 
 
 def random_leaf(
@@ -73,8 +77,11 @@ def random_leaf(
     *,
     value_range: tuple[float, float] = (-5.0, 5.0),
     allow_param: bool = True,
+    leaf_factory: LeafFactory | None = None,
 ) -> Node:
     """Создаёт случайный лист, не конфликтующий по имени с параметрами tree."""
+    if leaf_factory is not None:
+        return leaf_factory(tree, rng)
     kinds: list[str] = ['x', 'const'] + (['param'] if allow_param else [])
     kind: str = kinds[int(rng.integers(len(kinds)))]
     if kind == 'x':
@@ -95,11 +102,18 @@ def mutate_leaf(
     *,
     value_range: tuple[float, float] = (-5.0, 5.0),
     allow_param: bool = True,
+    leaf_factory: LeafFactory | None = None,
 ) -> tuple[Node, dict[str, str]]:
     """Точечная мутация листа: заменяет случайный лист другим листом."""
     leaves: list[Path] = [path for path, node in iter_nodes(tree) if is_leaf(node.op)]
     path: Path = leaves[int(rng.integers(len(leaves)))]
-    new_leaf: Node = random_leaf(tree, rng, value_range=value_range, allow_param=allow_param)
+    new_leaf: Node = random_leaf(
+        tree,
+        rng,
+        value_range=value_range,
+        allow_param=allow_param,
+        leaf_factory=leaf_factory,
+    )
     return replace_at(tree, path, new_leaf), {}
 
 
@@ -111,6 +125,7 @@ def insert_operation(
     binary_ops: tuple[str, ...] = ('+', '-', '*', '/'),
     value_range: tuple[float, float] = (-5.0, 5.0),
     allow_param: bool = True,
+    leaf_factory: LeafFactory | None = None,
 ) -> tuple[Node, dict[str, str]]:
     """Вставляет новую операцию в середину дерева.
 
@@ -127,7 +142,11 @@ def insert_operation(
     else:
         op = binary_ops[int(rng.integers(len(binary_ops)))]
         sibling: Node = random_leaf(
-            tree, rng, value_range=value_range, allow_param=allow_param
+            tree,
+            rng,
+            value_range=value_range,
+            allow_param=allow_param,
+            leaf_factory=leaf_factory,
         )
         if rng.random() < 0.5:
             wrapper = Node(op, left=subtree, right=sibling)
@@ -162,6 +181,7 @@ def reduce_branch(
     inactive_boost: float = 5.0,
     constant_tolerance: float = 1e-3,
     x_grid: np.ndarray | None = None,
+    leaf_factory: LeafFactory | None = None,
 ) -> tuple[Node, dict[str, str]]:
     """Редукция целой ветви: заменяет случайное внутреннее поддерево листом.
 
@@ -177,7 +197,13 @@ def reduce_branch(
     if x_grid is not None:
         boosted |= constant_paths(tree, x_grid, constant_tolerance)
     path: Path = _choose_weighted_path(internal, rng, boosted, inactive_boost)
-    leaf: Node = random_leaf(tree, rng, value_range=value_range, allow_param=allow_param)
+    leaf: Node = random_leaf(
+        tree,
+        rng,
+        value_range=value_range,
+        allow_param=allow_param,
+        leaf_factory=leaf_factory,
+    )
     return replace_at(tree, path, leaf), {}
 
 
@@ -261,7 +287,12 @@ def mutate(
         name: str = names[int(rng.choice(len(names), p=weights))]
         result: tuple[Node, dict[str, str]]
         if name == 'mutate_leaf':
-            result = mutate_leaf(tree, rng, value_range=cfg.value_range)
+            result = mutate_leaf(
+                tree,
+                rng,
+                value_range=cfg.value_range,
+                leaf_factory=cfg.leaf_factory,
+            )
         elif name == 'insert_operation':
             result = insert_operation(
                 tree,
@@ -269,6 +300,7 @@ def mutate(
                 unary_ops=cfg.unary_ops,
                 binary_ops=cfg.binary_ops,
                 value_range=cfg.value_range,
+                leaf_factory=cfg.leaf_factory,
             )
         elif name == 'reduce_branch':
             result = reduce_branch(
@@ -279,6 +311,7 @@ def mutate(
                 inactive_boost=cfg.inactive_boost,
                 constant_tolerance=cfg.constant_tolerance,
                 x_grid=cfg.x_grid,
+                leaf_factory=cfg.leaf_factory,
             )
         elif name == 'reduce_node':
             result = reduce_node(

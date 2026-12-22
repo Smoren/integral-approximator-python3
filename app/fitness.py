@@ -27,23 +27,23 @@ class FitnessConfig:
     max_depth: int | None = None
 
 
-def fitness(
+def fitness_and_mse(
     tree: Node,
     x_grid: np.ndarray,
     f_target: np.ndarray,
     config: FitnessConfig | None = None,
-) -> float:
-    """Fitness особи: -MSE производной минус штрафы за размер и глубину.
+) -> tuple[float, float]:
+    """Fitness особи и MSE производной за один расчёт.
 
-    Значения параметров берутся из узлов дерева (поле value). Если производная
-    даёт NaN/Inf, возвращается большое отрицательное значение.
+    Возвращает (fitness, mse). Если производная даёт NaN/Inf, fitness равен
+    -1e12, а mse — inf.
     """
     cfg: FitnessConfig = config or FitnessConfig()
 
     d_tree: Node = derivative_raw(tree)
     pred: np.ndarray = evaluate(d_tree, x_grid)
     if np.any(np.isnan(pred)) or np.any(np.isinf(pred)):
-        return -1e12
+        return -1e12, float('inf')
 
     mse: float = float(np.mean((pred - f_target) ** 2))
     node_count: int = size(tree)
@@ -56,4 +56,18 @@ def fitness(
         max(0, tree_depth - cfg.max_depth) if cfg.max_depth is not None else tree_depth
     )
     penalty: float = cfg.size_penalty * size_metric + cfg.depth_penalty * depth_metric
-    return -mse - penalty
+    return -mse - penalty, mse
+
+
+def fitness(
+    tree: Node,
+    x_grid: np.ndarray,
+    f_target: np.ndarray,
+    config: FitnessConfig | None = None,
+) -> float:
+    """Fitness особи: -MSE производной минус штрафы за размер и глубину.
+
+    Значения параметров берутся из узлов дерева (поле value). Если производная
+    даёт NaN/Inf, возвращается большое отрицательное значение.
+    """
+    return fitness_and_mse(tree, x_grid, f_target, config)[0]
