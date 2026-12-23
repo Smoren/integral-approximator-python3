@@ -49,6 +49,10 @@ class GAConfig:
     neutral_tolerance: float = 1e-3
     constant_tolerance: float = 1e-3
     collapse_constants: bool = True
+    # Ramped half-and-half инициализация: половина начальной популяции
+    # «простая» (0-1 мутаций от затравки), половина «сложная» (2-5 мутаций).
+    # Увеличивает разнообразие и борется с преждевременной сходимостью.
+    ramped_init: bool = False
     verbose: bool = True
 
 
@@ -174,7 +178,13 @@ def run_genetic(
         if initial_population is not None and index < len(initial_population):
             return clone(initial_population[index])
         tree: Node = clone(base_tree)
-        mutations: int = 0 if index == 0 else int(rng.integers(0, 3))
+        if cfg.ramped_init:
+            # Ramped half-and-half: первая половина особей простая,
+            # вторая — сложная (больше мутаций от затравки).
+            half: int = cfg.population_size // 2
+            mutations = int(rng.integers(0, 2)) if index < half else int(rng.integers(2, 6))
+        else:
+            mutations = 0 if index == 0 else int(rng.integers(0, 3))
         for _ in range(mutations):
             tree, _ = mutate(tree, rng, mutation_cfg)
         return tree

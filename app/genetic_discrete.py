@@ -183,6 +183,20 @@ class DiscreteGAConfig:
     # прежде чем вернуть исходное дерево без изменений.
     max_attempts: int = 10
 
+    # --- Инициализация и отбор ---
+    # Ramped half-and-half: половина начальной популяции «простая»
+    # (0-1 мутаций от затравки), половина «сложная» (2-5 мутаций).
+    # Увеличивает разнообразие и борется с преждевременной сходимостью.
+    ramped_init: bool = False
+    # Лексикографический отбор: сначала минимизируем MSE, при равенстве
+    # (в пределах mse_tolerance) — минимизируем размер дерева.
+    # Убирает ручной подбор size_penalty и попутно сжимает деревья.
+    lexicographic: bool = False
+    # Относительный допуск MSE для лексикографического отбора: если MSE
+    # двух особей отличается меньше чем на mse_tolerance (долю), считается
+    # что они равны по точности, и побеждает меньшее дерево.
+    mse_tolerance: float = 0.05
+
     # --- Точности редукций (приоритетная редукция ветвей) ---
     # Порог «почти нуля»: ветвь, умножаемая на число |c| <= tol, считается неактивной.
     zero_tolerance: float = 1e-3
@@ -536,10 +550,42 @@ def run_genetic_discrete(
         if initial_population is not None and index < len(initial_population):
             return discretize(clone(initial_population[index]), cfg.values, rng)
         tree: Node = clone(base_discrete)
-        mutations: int = 0 if index == 0 else int(rng.integers(0, 3))
+        if cfg.ramped_init:
+            # Ramped half-and-half: первая половина особей простая,
+            # вторая — сложная (больше мутаций от затравки).
+            half: int = cfg.population_size // 2
+            mutations = int(rng.integers(0, 2)) if index < half else int(rng.integers(2, 6))
+        else:
+            mutations = 0 if index == 0 else int(rng.integers(0, 3))
         for _ in range(mutations):
             tree, _ = discrete_mutate(tree, rng, cfg, x_grid=x_grid)
         return tree
+
+    def lex_better(a: Individual, b: Individual) -> bool:
+        """Лексикографическое сравнение: сначала MSE, затем размер.
+
+        Если MSE особей отличается меньше чем на mse_tolerance (долю),
+        считается, что по точности они равны, и побеждает меньшее дерево.
+        """
+        if not cfg.lexicographic:
+            return a.fitness > b.fitness
+        tol: float = cfg.mse_tolerance
+        if a.mse < b.mse * (1.0 - tol):
+            return True
+        if b.mse < a.mse * (1.0 - tol):
+            return False
+        return size(a.tree) < size(b.tree)
+
+    def sort_key(ind: Individual) -> tuple[float, int]:
+        """Ключ сортировки популяции (меньше — лучше).
+
+        При lexicographic — (MSE, размер): сначала минимальный MSE, при
+        равенстве в пределах допуска — меньшее дерево. В скалярном режиме
+        fitness инвертирован, чтобы min() выбирал максимальный fitness.
+        """
+        if cfg.lexicographic:
+            return (ind.mse, size(ind.tree))
+        return (-ind.fitness, 0)
 
     def tournament(population: list[Individual]) -> Individual:
         """Турнирный отбор: лучший из случайной выборки."""
@@ -548,7 +594,7 @@ def run_genetic_discrete(
         winner: Individual = population[int(indices[0])]
         for idx in indices[1:]:
             candidate: Individual = population[int(idx)]
-            if candidate.fitness > winner.fitness:
+            if lex_better(candidate, winner):
                 winner = candidate
         return winner
 
@@ -601,7 +647,7 @@ def run_genetic_discrete(
             )
         ]
 
-    best: Individual = max(population, key=lambda ind: ind.fitness)
+    best: Individual = min(population, key=sort_key)
     history: list[float] = [best.fitness]
     report(f'Поколение 0/{cfg.generations}', best)
 
@@ -609,7 +655,7 @@ def run_genetic_discrete(
         if interrupted:
             break
 
-        population.sort(key=lambda ind: ind.fitness, reverse=True)
+        population.sort(key=sort_key)
 
         next_population: list[Individual] = []
         try:
@@ -650,7 +696,7 @@ def run_genetic_discrete(
         except KeyboardInterrupt:
             interrupted = True
             population = population + next_population
-            best = max(population, key=lambda ind: ind.fitness)
+            best = min(population, key=sort_key)
             history.append(best.fitness)
             report(f'Поколение {generation}/{cfg.generations} (прервано)', best)
             if cfg.verbose:
@@ -661,11 +707,11 @@ def run_genetic_discrete(
             break
 
         population = next_population
-        best = max(population, key=lambda ind: ind.fitness)
+        best = min(population, key=sort_key)
         history.append(best.fitness)
         report(f'Поколение {generation}/{cfg.generations}', best)
 
-    population.sort(key=lambda ind: ind.fitness, reverse=True)
+    population.sort(key=sort_key)
     best = population[0]
     return GeneticResult(
         best_tree=best.tree,
